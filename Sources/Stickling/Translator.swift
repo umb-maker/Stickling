@@ -50,6 +50,8 @@ final class TranslateRun: ObservableObject {
     let source: String
     let sourceLanguage: String?
     let onSelection: Bool
+    /// The text contains images, which a replacement would delete.
+    var hasImages = false
 
     init(source: String, target: String, onSelection: Bool) {
         self.source = source
@@ -91,6 +93,10 @@ struct TranslateView: View {
             }
             .frame(minHeight: 120)
             if let e = run.error { Text(e).font(.callout).foregroundStyle(.red) }
+            if run.hasImages {
+                Text(L("This text contains images: use “Add below” or “New note”, so they aren't deleted."))
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Text(L("Apple Translate · on your Mac")).font(.caption2).foregroundStyle(.secondary)
                 Spacer()
@@ -102,6 +108,7 @@ struct TranslateView: View {
                 Button(L("Add below"), action: append)
                 Button(run.onSelection ? L("Replace selection") : L("Replace text"), action: replace)
                     .keyboardShortcut(.defaultAction)
+                    .disabled(run.hasImages)
             }
             .disabled(run.running || run.text.isEmpty)
         }

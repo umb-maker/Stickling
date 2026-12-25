@@ -11,6 +11,9 @@ struct VaultInfo: Codable, Equatable {
     var rounds: Int
     var check: Data
     var updated = Date()
+    /// Keys of the earlier master passwords, encrypted with the current key: they open notes that
+    /// another Mac saved before it learned about the new password.
+    var oldKeys: Data? = nil
 }
 
 /// Content of a protected note, encrypted as a whole.
@@ -82,6 +85,7 @@ final class Vault {
     private func didUnlock(_ k: SymmetricKey) {
         key = k
         touch()
+        convertOldNotes()
         NotificationCenter.default.post(name: Self.changed, object: nil)
     }
 
@@ -119,12 +123,27 @@ final class Vault {
         let oldKey = Self.derive(old, salt: v.salt, rounds: v.rounds)
         guard Self.verify(oldKey, v) else { throw VaultError.wrongPassword }
         NotesManager.shared.flushAll()
-        let payloads = store.notes.filter(\.isProtected).compactMap { n in try? (n.id, Self.open(n.cipher, oldKey)) }
+        let keys = Self.oldKeys(v, oldKey) + [oldKey.withUnsafeBytes { Data($0) }]
         try setUp(password: new, useTouchID: hasKeyInKeychain)
-        for (id, data) in payloads {
-            if let sealed = try? seal(data) { store.update(id) { $0.cipher = sealed; $0.modified = Date() } }
-        }
+        store.vault?.oldKeys = try seal(JSONEncoder().encode(keys))
+        convertOldNotes()
         store.rewriteBackup()   // the backup must not keep notes encrypted with the old password
+    }
+
+    private static func oldKeys(_ v: VaultInfo, _ k: SymmetricKey) -> [Data] {
+        (try? JSONDecoder().decode([Data].self, from: open(v.oldKeys, k))) ?? []
+    }
+
+    /// Encrypts again, with the current key, the notes still encrypted with an earlier one.
+    func convertOldNotes() {
+        guard let key, let v = store.vault, v.oldKeys != nil else { return }
+        let stale = store.notes.filter { $0.isProtected && (try? Self.open($0.cipher, key)) == nil }
+        guard !stale.isEmpty else { return }
+        let keys = Self.oldKeys(v, key).map { SymmetricKey(data: $0) }
+        for n in stale {
+            guard let data = keys.lazy.compactMap({ try? Self.open(n.cipher, $0) }).first, let sealed = try? seal(data) else { continue }
+            store.update(n.id) { $0.cipher = sealed; $0.modified = Date() }
+        }
     }
 
     /// Removes the images Stickling wrote to the temporary folder (Preview, email attachments, drops,
@@ -247,8 +266,8 @@ final class Vault {
         NSApp.activate(ignoringOtherApps: true)
         while a.runModal() == .alertFirstButtonReturn {
             if unlock(password: field.stringValue) {
-                // a Mac that doesn't have the key yet (e.g. after sync) can start using Touch ID
-                if store.settings.vaultTouchID, Self.touchIDAvailable, !hasKeyInKeychain { saveKeyInKeychain() }
+                // a Mac without the key, or with the one of an earlier password, can start using Touch ID
+                if store.settings.vaultTouchID, Self.touchIDAvailable { saveKeyInKeychain() }
                 return true
             }
             a.informativeText = L("Wrong password. Try again.")

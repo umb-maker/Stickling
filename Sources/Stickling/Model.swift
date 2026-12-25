@@ -166,6 +166,7 @@ struct Note: Codable, Identifiable, Hashable {
     var sound: String?              // reminder sound for this note (nil = the default one)
     var importantReminder = false   // repeats and ignores quiet hours
     var cipher: Data?               // protected note: encrypted content (content and plainText stay empty)
+    var updated: Date?              // last change to the state below, for sync (`modified` is about the text)
 
     init() {}
 
@@ -189,7 +190,14 @@ struct Note: Codable, Identifiable, Hashable {
         n.sound = try? c.decodeIfPresent(String.self, forKey: .sound)
         n.importantReminder = c.v(.importantReminder, n.importantReminder)
         n.cipher = try? c.decodeIfPresent(Data.self, forKey: .cipher)
+        n.updated = try? c.decodeIfPresent(Date.self, forKey: .updated)
         self = n
+    }
+
+    /// Everything that syncs besides the text.
+    mutating func takeState(from o: Note) {
+        style = o.style; floating = o.floating; allSpaces = o.allSpaces; archived = o.archived
+        trashedAt = o.trashedAt; reminder = o.reminder; sound = o.sound; importantReminder = o.importantReminder
     }
 
     var isTrashed: Bool { trashedAt != nil }

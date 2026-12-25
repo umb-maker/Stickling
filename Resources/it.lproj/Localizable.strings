@@ -469,3 +469,15 @@
 
 /* 1.6: nuovo nome */
 "Foglietti is now called Stickling. Your notes, themes and settings came along. macOS ties permissions to the app's name, so turn notifications and open at login back on below." = "Foglietti ora si chiama Stickling. Note, temi e impostazioni sono stati trasferiti. macOS lega i permessi al nome dell'app: riattiva qui sotto le notifiche e l'apertura al login.";
+
+/* 1.6.1 */
+"There was a problem reading your notes." = "C'è stato un problema nella lettura delle note.";
+"The file with your notes can't be read right now: if it is in iCloud Drive, it may still be downloading. Your notes will appear as soon as it is available, and nothing will be written over them." = "Il file con le note ora non si può leggere: se è in iCloud Drive, forse si sta ancora scaricando. Le note compariranno appena sarà disponibile, e nel frattempo non verrà sovrascritto.";
+"The note changed in the meantime." = "Nel frattempo la nota è cambiata.";
+"Nothing was replaced. Use “Add below” or “New note” instead." = "Non è stato sostituito nulla. Usa “Aggiungi sotto” o “Nuova nota”.";
+"Your notes were restored from the last backup: the latest changes may be missing. The damaged file was kept in the same folder." = "Le note sono state ripristinate dall'ultimo backup: le modifiche più recenti potrebbero mancare. Il file danneggiato è rimasto nella stessa cartella.";
+"There was no readable backup. The damaged file was kept as %@." = "Non c'era un backup leggibile. Il file danneggiato è stato conservato in %@.";
+"Stickling couldn't save your notes." = "Stickling non è riuscita a salvare le note.";
+"Your latest changes are not on disk yet: don't quit. Free some space or check the folder %@. Stickling keeps trying." = "Le ultime modifiche non sono ancora sul disco: non chiudere l'app. Libera spazio o controlla la cartella %@. Stickling continua a riprovare.";
+"The text is long: only the first part was read. “Replace” changes that part and leaves the rest as it is." = "Il testo è lungo: è stata letta solo la prima parte. “Sostituisci” cambia quella parte e lascia il resto com'è.";
+"This text contains images: use “Add below” or “New note”, so they aren't deleted." = "Questo testo contiene immagini: usa “Aggiungi sotto” o “Nuova nota”, così non vengono cancellate.";

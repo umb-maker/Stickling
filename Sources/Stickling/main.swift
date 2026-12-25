@@ -112,6 +112,136 @@ if args.contains("--vault-selftest"), args.contains("--data-dir") {
     }
 }
 
+// Headless check of the bugs fixed in 1.6.1 (data loss, sync between Macs), only on a separate data folder:
+//   Stickling --data-dir /tmp/x --regression-selftest
+if args.contains("--regression-selftest"), let i = args.firstIndex(of: "--data-dir"), i + 1 < args.count {
+    MainActor.assumeIsolated {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        let root = URL(fileURLWithPath: args[i + 1], isDirectory: true).appendingPathComponent("regression-\(UUID().uuidString)"), fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let store = NoteStore.shared, vault = Vault.shared
+        var failed = false
+        func check(_ ok: Bool, _ what: String) { print(ok ? "PASS" : "FAIL", what); if !ok { failed = true } }
+        func pause(_ s: Double = 0.02) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+        func note(_ text: String, _ configure: (inout Note) -> Void = { _ in }) -> Note {
+            var n = Note()
+            n.modified = Date(timeIntervalSinceNow: -1000)
+            n.setText(NSAttributedString(string: text, attributes: n.style.typingAttributes))
+            configure(&n)
+            return n
+        }
+
+        // damaged and unreadable files
+        let damaged = root.appendingPathComponent("damaged")
+        let first = NoteStore(directory: damaged)
+        first.notes = [note("precious")]
+        first.rewriteBackup()
+        try! Data("{broken".utf8).write(to: first.fileURL)
+        let second = NoteStore(directory: damaged)
+        check(second.notes.first?.plainText == "precious" && second.damagedFileMessage != nil, "a damaged file is replaced by the backup")
+        second.notes.append(note("new"))
+        second.saveNow()
+        check((try? String(contentsOf: second.backupURL, encoding: .utf8))?.contains("precious") == true, "the good backup survives a damaged file")
+
+        try! fm.setAttributes([.posixPermissions: 0], ofItemAtPath: second.fileURL.path)
+        let offline = NoteStore(directory: damaged)
+        var warnings = 0
+        offline.warn = { _, _ in warnings += 1 }
+        offline.notes = [note("typed meanwhile")]
+        offline.saveNow(); offline.saveNow()
+        check(offline.unreadable && warnings == 1, "a file that can't be read is reported once")
+        try! fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: second.fileURL.path)
+        offline.checkForExternalChanges()
+        check(Set(NoteStore(directory: damaged).notes.map(\.plainText)) == ["precious", "new", "typed meanwhile"], "and is merged, not overwritten, when it is back")
+
+        let full = NoteStore(directory: root.appendingPathComponent("full"))
+        warnings = 0
+        full.warn = { _, _ in warnings += 1 }
+        try! fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: full.directory.path)
+        full.notes = [note("a")]; full.saveNow(); full.saveNow()
+        try! fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: full.directory.path)
+        check(warnings == 1, "a failed save is reported once")
+        full.checkForExternalChanges()
+        check(NoteStore(directory: full.directory).notes.count == 1, "and tried again until it works")
+
+        // two Macs on the same file; dates on disk have a resolution of one second
+        let shared = root.appendingPathComponent("shared"), n = note("text")
+        let a = NoteStore(directory: shared)
+        a.notes = [n]
+        a.saveNow()
+        let b = NoteStore(directory: shared)
+        let tomorrow = Date(timeIntervalSinceNow: 86_400)
+        a.update(n.id) { $0.reminder = tomorrow; $0.archived = true }
+        b.update(n.id) { $0.setText(NSAttributedString(string: "typed on B")); $0.modified = Date(timeIntervalSinceNow: 5) }
+        a.saveNow(); pause(); b.saveNow(); pause(); a.checkForExternalChanges()
+        for (s, name) in [(a, "first"), (b, "second")] {
+            let m = s.note(n.id)!
+            check(m.plainText == "typed on B" && m.reminder != nil && m.archived, "text and reminder changed on different Macs both reach the \(name)")
+        }
+        a.settings.trashDays = 99
+        a.saveNow(); pause(); b.checkForExternalChanges()
+        check(b.settings.trashDays == 99, "settings reach the other Mac")
+        pause(1.1); b.settings.trashDays = 50
+        pause(); try! fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 9)], ofItemAtPath: a.fileURL.path)
+        b.saveNow()
+        check(b.settings.trashDays == 50, "a newer setting isn't lost to an older one")
+
+        // a note window: dates, restyling, undo, screens, AI
+        let list = note("☐ Milk") { $0.frame = CGRect(x: 60_000, y: 60_000, width: 260, height: 240) }
+        store.notes = [list]
+        let c = NoteWindowController(note: list), tv = c.textView
+        c.flush(); c.flush()
+        check(store.note(list.id)!.modified == list.modified, "a note with a checkbox keeps its date when nothing changed")
+        c.show(focus: false); pause(0.1)
+        check(NSScreen.screens.isEmpty || NSScreen.screens.contains { $0.frame.intersects(c.window!.frame) }, "a note from a missing monitor opens on screen")
+        check(store.note(list.id)!.frame == list.frame, "and keeps its saved position")
+        store.update(list.id) { $0.style.fontSize = 20 }
+        c.apply(store.note(list.id)!); c.flush()
+        check(store.note(list.id)!.modified == list.modified && store.note(list.id)!.content != list.content, "restyling saves the text without moving its date")
+        let r = tv.layoutManager!.boundingRect(forGlyphRange: NSRange(location: 0, length: 1), in: tv.textContainer!)
+        let p = tv.convert(NSPoint(x: r.midX + tv.textContainerOrigin.x, y: r.midY + tv.textContainerOrigin.y), to: nil)
+        tv.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: p, modifierFlags: [], timestamp: 0, windowNumber: c.window!.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+        pause()
+        check(tv.string == "☑ Milk", "a click ticks the checkbox")
+        tv.undoManager?.undo()
+        check(tv.string == "☐ Milk", "undo unticks it")
+        c.flush()
+        check(store.note(list.id)!.modified > list.modified, "a real edit moves the date")
+        tv.string = String(repeating: "x", count: 50) + "TAIL"
+        c.aiRead = NoteWindowController.readable(tv.string as NSString, NSRange(location: 0, length: 54), limit: 50)
+        c.applyAI("short", replace: true)
+        check(tv.string == "shortTAIL", "the AI replaces only the part it read")
+        c.window?.orderOut(nil)
+
+        // master password changed on another Mac while this one is unlocked
+        try! vault.setUp(password: "password-old", useTouchID: nil)
+        let oldInfo = store.vault!
+        try! vault.changePassword(old: "password-old", new: "password-new")
+        let newInfo = store.vault!
+        store.vault = oldInfo
+        vault.unlock(password: "password-old")
+        var secret = note("secret")
+        try! secret.protect()
+        store.notes = [secret]
+        store.saveNow(skipMerge: true)
+        var json = try! JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as! [String: Any]
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        var changed = newInfo
+        changed.updated = Date(timeIntervalSinceNow: 60)
+        json["vault"] = try! JSONSerialization.jsonObject(with: enc.encode(changed))
+        try! JSONSerialization.data(withJSONObject: json).write(to: store.fileURL)
+        try! fm.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 9)], ofItemAtPath: store.fileURL.path)
+        store.checkForExternalChanges()
+        check(!vault.isUnlocked, "a password changed on another Mac locks the notes here")
+        check(vault.unlock(password: "password-new") && store.note(secret.id)?.readable?.plainText == "secret", "text saved with the old password opens with the new one")
+        vault.lock()
+        try? fm.removeItem(at: root)
+        exit(failed ? 1 : 0)
+    }
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

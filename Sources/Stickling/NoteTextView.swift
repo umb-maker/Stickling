@@ -193,7 +193,10 @@ final class NoteTextView: NSTextView {
         let nowChecked = ns.substring(with: r) == Self.unchecked
         let replacement = nowChecked ? Self.checked : Self.unchecked
         let line = ns.lineRange(for: r)
-        guard shouldChangeText(in: line, replacementString: nil) else { return }
+        // the new text must be announced, or undo restores only the formatting
+        let newLine = (ns.substring(with: line) as NSString)
+            .replacingCharacters(in: NSRange(location: r.location - line.location, length: r.length), with: replacement)
+        guard shouldChangeText(in: line, replacementString: newLine) else { return }
         ts.beginEditing()
         ts.replaceCharacters(in: r, with: replacement)
         let rest = NSRange(location: r.location + 1, length: max(0, line.upperBound - r.location - 1))

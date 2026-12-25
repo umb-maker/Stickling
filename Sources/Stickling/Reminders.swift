@@ -51,8 +51,9 @@ final class Reminders: NSObject, UNUserNotificationCenterDelegate {
     }
 
     private func fire(_ id: UUID) {
-        guard store.note(id)?.reminder != nil else { return }
-        store.update(id) { $0.reminder = nil; $0.collapsed = false }
+        guard let due = store.note(id)?.reminder else { return }
+        // dated when it was due, not now: a Mac waking up late must not cancel a newer reminder set on another one
+        store.update(id) { $0.reminder = nil; $0.collapsed = false; $0.updated = max(due, $0.updated ?? due) }
         NotesManager.shared.show(id, focus: true)
         NSApp.requestUserAttention(.informationalRequest)
         if let w = NotesManager.shared.controllers[id]?.window { shake(w) }

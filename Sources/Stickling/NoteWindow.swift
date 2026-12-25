@@ -180,7 +180,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
     private var aiButton: NSButton!
     private var translateButton: NSButton!
     private var aiPanel: AIPanel?
-    private var aiRange = NSRange(location: 0, length: 0)
+    /// What the AI or the translator was given, and where it was in the note.
+    var aiRead = (range: NSRange(location: 0, length: 0), text: "")
     private var pinButton: NSButton!
     private var bellButton: NSButton!
     private var store: NoteStore { NoteStore.shared }
@@ -207,12 +208,16 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
 
     private var lockOverlay: LockedOverlayView?
     private var showingLocked = false
-    /// Last text saved encrypted: avoids re-encrypting (and re-syncing) unchanged text.
-    private var lastSealed: NSAttributedString?
+    /// Text as last loaded or saved: unchanged text is not saved again, so its date doesn't move.
+    private var lastSaved: NSAttributedString?
+    /// The user changed the text since then. Restyling alone saves the text but doesn't move its date,
+    /// or it would beat what is being typed on another Mac.
+    private var edited = false
 
     /// Puts the note's text in the editor: decrypted if protected and the vault is open, otherwise the lock screen.
     private func loadText(_ note: Note) {
         guard let ts = textView.textStorage else { return }
+        edited = false
         if note.isProtected {
             if let p = try? note.decryptedPayload() {
                 var tmp = Note()
@@ -220,11 +225,11 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
                 tmp.content = p.content
                 tmp.plainText = p.plainText
                 ts.setAttributedString(tmp.attributed)
-                lastSealed = NSAttributedString(attributedString: ts)
+                lastSaved = NSAttributedString(attributedString: ts)
                 setLockedView(false, style: note.style)
             } else {
                 ts.setAttributedString(NSAttributedString())
-                lastSealed = nil
+                lastSaved = nil
                 // the undo history and the AI / Translate panels still hold decrypted text
                 textView.undoManager?.removeAllActions()
                 aiPanel?.close()
@@ -232,7 +237,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
             }
         } else {
             ts.setAttributedString(note.attributed)
-            lastSealed = nil
+            lastSaved = NSAttributedString(attributedString: ts)
             setLockedView(false, style: note.style)
         }
         textView.fitImages()
@@ -335,6 +340,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         } else if let old, !note.isProtected, old.content != note.content, let ts = textView.textStorage {
             let sel = textView.selectedRange()
             ts.setAttributedString(note.attributed)
+            lastSaved = NSAttributedString(attributedString: ts)
+            edited = false
             textView.fitImages()
             textView.setSelectedRange(NSRange(location: min(sel.location, ts.length), length: 0))
             reloaded = true
@@ -435,7 +442,22 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         lockOverlay?.isHidden = collapsed
     }
 
+    /// A note saved on a monitor that is no longer connected opens on the main screen.
+    /// The saved position is kept, so it goes back there when the monitor returns.
+    private func bringOnScreen() {
+        guard let win = window, let main = NSScreen.screens.first?.visibleFrame else { return }
+        let f = win.frame
+        let bar = NSRect(x: f.minX, y: f.maxY - 24, width: f.width, height: 24).insetBy(dx: min(20, f.width / 4), dy: 4)
+        guard !NSScreen.screens.contains(where: { $0.frame.intersects(bar) }) else { return }
+        relocating = true
+        win.setFrameOrigin(NSPoint(x: min(max(f.minX, main.minX), main.maxX - f.width),
+                                   y: min(max(f.minY, main.minY), main.maxY - f.height)))
+        relocating = false
+    }
+    private var relocating = false
+
     func show(focus: Bool) {
+        bringOnScreen()
         if focus {
             NSApp.activate(ignoringOtherApps: true)
             window?.makeKeyAndOrderFront(nil)
@@ -449,6 +471,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
 
     func textDidChange(_ notification: Notification) {
         Vault.shared.touch()
+        edited = true
         saveTask?.cancel()
         saveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 300_000_000)
@@ -462,22 +485,25 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         saveTask = nil
         guard let ts = textView.textStorage else { return }
         let copy = NSAttributedString(attributedString: ts)
+        guard edited || lastSaved.map({ !$0.isEqual(to: copy) }) ?? true else { return }
         if store.note(noteID)?.isProtected == true {
-            // protected: never written in clear; skipped while locked or unchanged
-            guard !showingLocked, Vault.shared.isUnlocked, lastSealed.map({ !$0.isEqual(to: copy) }) ?? true else { return }
+            // protected: never written in clear; skipped while locked
+            guard !showingLocked, Vault.shared.isUnlocked else { return }
             store.update(noteID) { n in
                 try? n.setProtectedText(copy)
-                n.modified = Date()
+                if edited { n.modified = Date() }
             }
-            lastSealed = copy
+            lastSaved = copy
+            edited = false
             applied = store.note(noteID) ?? applied
             return
         }
         store.update(noteID) { n in
-            guard n.plainText != copy.string || n.attributed != copy else { return }
             n.setText(copy)
-            n.modified = Date()
+            if edited { n.modified = Date() }
         }
+        lastSaved = copy
+        edited = false
         applied = store.note(noteID) ?? applied
     }
 
@@ -498,7 +524,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
     }
 
     private func storeFrame() {
-        guard let win = window else { return }
+        guard let win = window, !relocating else { return }
         let collapsed = applied?.collapsed ?? false
         store.update(noteID) { n in
             if collapsed {
@@ -612,13 +638,15 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         flush()
         guard let ts = textView.textStorage else { return }
         let sel = textView.selectedRange()
-        let range = sel.length > 0 ? sel : NSRange(location: 0, length: ts.length)
-        let source = (ts.string as NSString).substring(with: range).replacingOccurrences(of: "\u{FFFC}", with: "")
+        let wanted = sel.length > 0 ? sel : NSRange(location: 0, length: ts.length)
+        aiRead = Self.readable(ts.string as NSString, wanted, limit: AIEngine.maxChars)
+        let source = aiRead.text.replacingOccurrences(of: "\u{FFFC}", with: "")
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { NSSound.beep(); return }
-        aiRange = range
         aiPanel?.close()
 
         let run = AIRun(title: action.name, onSelection: sel.length > 0)
+        run.hasImages = aiRead.text.contains("\u{FFFC}")
+        run.partial = aiRead.range.length < wanted.length
         let view = AIResultView(run: run,
                                 replace: { [weak self] in self?.applyAI(run.text, replace: true) },
                                 append: { [weak self] in self?.applyAI(run.text, replace: false) },
@@ -656,11 +684,21 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         }
     }
 
-    private func applyAI(_ text: String, replace: Bool) {
+    /// The model reads only the beginning of a long text: only that part may be replaced.
+    static func readable(_ s: NSString, _ wanted: NSRange, limit: Int) -> (range: NSRange, text: String) {
+        let read = String(s.substring(with: wanted).prefix(limit))
+        return (NSRange(location: wanted.location, length: (read as NSString).length), read)
+    }
+
+    func applyAI(_ text: String, replace: Bool) {
         guard let ts = textView.textStorage, let s = applied?.style else { return }
+        let ns = ts.string as NSString
+        if replace, aiRead.range.upperBound > ns.length || ns.substring(with: aiRead.range) != aiRead.text {
+            NSAlert.simple(L("The note changed in the meantime."), info: L("Nothing was replaced. Use “Add below” or “New note” instead."))
+            return
+        }
         let attr = NSAttributedString(string: text, attributes: s.typingAttributes)
-        let range = replace ? NSIntersectionRange(aiRange, NSRange(location: 0, length: ts.length))
-                            : NSRange(location: ts.length, length: 0)
+        let range = replace ? aiRead.range : NSRange(location: ts.length, length: 0)
         let insert = NSMutableAttributedString()
         if !replace && ts.length > 0 { insert.append(NSAttributedString(string: "\n\n", attributes: s.typingAttributes)) }
         insert.append(attr)
@@ -722,10 +760,11 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         let range = sel.length > 0 ? sel : NSRange(location: 0, length: ts.length)
         let source = (ts.string as NSString).substring(with: range).replacingOccurrences(of: "\u{FFFC}", with: "")
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { NSSound.beep(); return }
-        aiRange = range
+        aiRead = (range, (ts.string as NSString).substring(with: range))
         aiPanel?.close()
 
         let run = TranslateRun(source: source, target: target, onSelection: sel.length > 0)
+        run.hasImages = aiRead.text.contains("\u{FFFC}")
         let view = TranslateView(run: run,
                                  replace: { [weak self] in self?.applyAI(run.text, replace: true) },
                                  append: { [weak self] in self?.applyAI(run.text, replace: false) },

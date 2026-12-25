@@ -28,7 +28,7 @@ The interface is in English, and in Italian when the Mac's language is Italian.
 - **Protected notes** 🔒: encrypt a note with a master password (AES-256-GCM, key derived with PBKDF2) and unlock it with Touch ID. Locked notes show only a lock; they lock again after a few idle minutes, on sleep and when the screen locks, and they are left out of search, Ask Stickling, sharing and export while locked.
 - Reminders 🔔: the note comes back in front of other apps and you get a notification. **Remind Me and Close** (⇧⌘R, or 🔔 → Remind Me and Close) sets the date and hides the note right away, e.g. write it today and have it back on December 1. The **Upcoming** tab of the note list shows every note waiting for a reminder, soonest first.
 - **Sounds**: pick any system sound or your own audio file, per note too. Set the volume, repeat until you touch the note, have the title read aloud, mark reminders as Important, and set quiet hours. Optional interface sounds.
-- Sync between Macs through iCloud Drive. Notes are merged one by one and the most recent change wins.
+- Sync between Macs through iCloud Drive. Notes are merged one by one and the most recent change wins; the text and the rest (reminder, style, archive…) are compared separately. Keep the same version of Stickling on every Mac.
 
 **Getting started**
 - A welcome window on first launch explains each permission (notifications, open at login, Apple Intelligence, screen recording) with a button to grant it and a live ✓ status. Nothing is asked before you choose.
@@ -50,6 +50,11 @@ The interface is in English, and in Italian when the Mac's language is Italian.
 - macOS 14 or later.
 - Translation needs macOS 15+. Liquid Glass and Apple Intelligence need macOS 26+ on an Apple silicon Mac with Apple Intelligence turned on.
 - To build it, the Xcode Command Line Tools are enough (Swift 5.10+): `xcode-select --install`.
+
+## Download
+
+1. Download the zip from the [latest release](https://github.com/umb-maker/Stickling/releases/latest), unzip it and move Stickling.app to Applications. The download is for Apple silicon Macs; on an Intel Mac, build it from source.
+2. Open it. The build isn't notarized by Apple, so macOS blocks it the first time: go to System Settings → Privacy & Security, scroll down and click **Open Anyway**. On macOS 14 you can also right-click the app and choose Open.
 
 ## Build and install
 
@@ -86,6 +91,7 @@ The full list is in Settings → Shortcuts.
 - Protected notes are stored only encrypted, in the data file, in backups and in iCloud Drive. Protecting a note rewrites the backup right away, so no plain copy is left there. The master password is never saved; if you forget it, protected notes can't be recovered.
 - With Touch ID on, the key derived from the master password is kept in your login keychain and released after Touch ID inside the app. macOS protects the keychain item, but with a local (ad-hoc) signature it can't be bound to biometrics at the system level; that needs a Developer ID build.
 - When protected notes lock (after inactivity, on sleep, on screen lock or on quit), Stickling clears the note's undo history, closes AI and Translate panels and deletes the images it wrote to the temporary folder.
+- If the data file is damaged, Stickling opens the last backup and keeps the damaged file next to it. If the file can't be read or saved, it tells you and never writes over it.
 - If another Mac syncs an unprotected copy of a protected note, the protected version is kept.
 - Protect a note *before* writing secrets in it: copies made earlier by Time Machine or by iCloud Drive's version history stay as they were.
 - A backup copy, `stickling.backup.json`, is made at every launch.

@@ -23,13 +23,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.delegate = self
         statusItem.menu = menu
 
-        if store.notes.isEmpty { createWelcomeNote() }
+        if store.notes.isEmpty, !store.unreadable { createWelcomeNote() }
         NotesManager.shared.start()
         Reminders.shared.start()
         Vault.shared.start()
         store.startWatching()
         if WelcomeController.shared.shouldShowAtLaunch { WelcomeController.shared.show() }
         UpdateChecker.shared.start()
+        if let m = store.damagedFileMessage {
+            Task { @MainActor in NSAlert.simple(L("There was a problem reading your notes."), info: m) }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
